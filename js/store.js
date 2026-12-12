@@ -47,6 +47,8 @@ function normalize(s) {
   const out = { ...f, ...s };
   out.settings = { ...DEFAULT_SETTINGS, ...(s.settings || {}) };
   out.courses ||= []; out.topics ||= []; out.items ||= []; out.log ||= {}; out.meta ||= {};
+  out.courses.forEach((c) => { c.references ||= []; });
+  out.topics.forEach((t) => { t.references ||= []; });
   return out;
 }
 
@@ -83,6 +85,7 @@ export function exportJSON() {
 export const course = (id) => state.courses.find((c) => c.id === id);
 export const topic = (id) => state.topics.find((t) => t.id === id);
 export const item = (id) => state.items.find((i) => i.id === id);
+export const isStudyItem = (it) => it.type !== 'solve';
 export const topicsOf = (courseId) => state.topics.filter((t) => t.courseId === courseId).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 export const itemsOf = (topicId) => state.items.filter((i) => i.topicId === topicId);
 export const itemsOfCourse = (courseId) => {
@@ -93,7 +96,7 @@ export const courseOfItem = (it) => { const t = topic(it.topicId); return t ? co
 
 export function addCourse(name) {
   const c = {
-    id: uid(), name, createdAt: Date.now(), cumulativeFinal: true,
+    id: uid(), name, createdAt: Date.now(), cumulativeFinal: true, references: [],
     exams: [
       { id: uid(), name: 'Exam 1', date: '', done: false },
       { id: uid(), name: 'Exam 2', date: '', done: false },
@@ -108,7 +111,7 @@ export function addCourse(name) {
 
 export function addTopic(courseId, name, examId = null) {
   const c = course(courseId);
-  const t = { id: uid(), courseId, name, examId: examId ?? currentExamId(c), order: topicsOf(courseId).length, createdAt: Date.now() };
+  const t = { id: uid(), courseId, name, examId: examId ?? currentExamId(c), order: topicsOf(courseId).length, createdAt: Date.now(), references: [] };
   state.topics.push(t);
   commit();
   return t;

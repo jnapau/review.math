@@ -11,11 +11,10 @@ import { h, $, $$, toast, confirmBox, promptBox, download, modal, openCalendar, 
 const view = document.getElementById('view');
 
 const MODES = [
-  { id: 'mix', name: 'Mixed', types: null, desc: 'Everything, interleaved' },
+  { id: 'mix', name: 'Mixed', types: null, desc: 'Reviewable items, interleaved' },
   { id: 'flash', name: 'Flashcards', types: ['def', 'q'], desc: 'Definitions' },
-  { id: 'quest', name: 'Theorem Quest', types: ['thm'], desc: 'Hypotheses → conclusions · 3 hearts', hearts: true },
+  { id: 'quest', name: 'Theorem Fluency', types: ['thm'], desc: 'Assumptions · implications · equivalent forms', hearts: true },
   { id: 'verdict', name: 'Verdict', types: ['tf'], desc: 'True/false + justification' },
-  { id: 'solve', name: 'Workbench', types: ['solve'], desc: 'Solve problems' },
   { id: 'proof', name: 'Proof Builder', types: ['proof'], desc: 'Order proof lines' },
   { id: 'neg', name: 'Negation', types: ['neg'], desc: 'Negate quantified statements' },
   { id: 'sort', name: 'Sort', types: ['sort'], desc: 'Examples vs non-examples' },
@@ -99,6 +98,38 @@ function typeCounts(items) {
   return Object.entries(c).map(([t, n]) => `<span class="type-chip t-${t}">${n} ${TYPES[t]}</span>`).join('');
 }
 
+function referenceUrl(path) { return `/api/assets?path=${encodeURIComponent(path)}`; }
+
+async function deleteReferenceFiles(references) {
+  for (const ref of references) {
+    if (!ref.path) continue;
+    const res = await fetch(`/api/assets?path=${encodeURIComponent(ref.path)}`, { method: 'DELETE', credentials: 'same-origin' });
+    if (!res.ok) throw new Error('Could not remove all stored photos. Check your connection and try again.');
+  }
+}
+
+async function compressReference(file) {
+  if (!file.type.startsWith('image/')) throw new Error('Choose an image file.');
+  const bitmap = await createImageBitmap(file);
+  const maxSide = 1800, scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  let blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', 0.82));
+  if (!blob || !['image/webp', 'image/jpeg'].includes(blob.type)) blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+  if (!blob || !['image/webp', 'image/jpeg'].includes(blob.type)) throw new Error('This browser cannot compress the photo format. Try a JPG or PNG image.');
+  if (!blob || blob.size > 2_800_000) throw new Error('That image is too large after compression. Try a smaller photo.');
+  const base64 = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.onerror = () => reject(new Error('Could not read that image.'));
+    reader.readAsDataURL(blob);
+  });
+  return { base64, type: blob.type || 'image/webp', size: blob.size };
+}
+
 function greeting() {
   const hr = new Date().getHours();
   return hr < 5 ? 'Late night review' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
@@ -169,7 +200,7 @@ function homeView() {
     <h3 class="section-title">Courses</h3>
     <div class="grid courses">
       ${state.courses.map((co) => {
-        const items = store.itemsOfCourse(co.id), cc = counts(co.id), ph = phase(co);
+        const items = store.itemsOfCourse(co.id).filter(store.isStudyItem), cc = counts(co.id), ph = phase(co);
         return `<div class="card course-card">
           <a class="course-link" href="#/course/${co.id}"><h3>${esc(co.name)}</h3></a>
           <p class="muted small">${esc(ph.text)}</p>
@@ -183,7 +214,7 @@ function homeView() {
     <h3 class="section-title">Practice a mode</h3>
     <div class="grid modes">
       ${MODES.map((m) => {
-        const n = m.types ? state.items.filter((i) => m.types.includes(i.type)).length : state.items.length;
+        const n = state.items.filter((i) => store.isStudyItem(i) && (!m.types || m.types.includes(i.type))).length;
         return `<a class="mode-card ${n ? '' : 'empty'}" href="#/practice?mode=${m.id}"><span class="mode-ico m-${m.id}"></span><b>${m.name}</b><span class="muted small">${m.desc}</span><span class="mode-n">${n}</span></a>`;
       }).join('')}
     </div>`;
@@ -229,7 +260,7 @@ function practiceView(q) {
       <label>Topics <span class="muted small">(<a href="#" id="selAll">all</a> · <a href="#" id="selCur">current exam</a>)</span></label>
       <div class="checks" id="topics">${topics.map((t) => {
         const ex = co.exams.find((e) => e.id === t.examId);
-        const n = store.itemsOf(t.id).filter((i) => !mode.types || mode.types.includes(i.type)).length;
+        const n = store.itemsOf(t.id).filter((i) => store.isStudyItem(i) && (!mode.types || mode.types.includes(i.type))).length;
         const on = preTopic ? t.id === preTopic : (t.examId === curEx || !t.examId);
         return `<label class="check ${n ? '' : 'dim'}"><input type="checkbox" value="${t.id}" data-ex="${t.examId || ''}" ${on && n ? 'checked' : ''}><span>${esc(t.name)}</span><span class="muted small">${ex ? esc(ex.name) + ' · ' : ''}${n}</span></label>`;
       }).join('') || '<p class="muted">No topics yet.</p>'}</div>
@@ -246,7 +277,7 @@ function practiceView(q) {
   $('#selCur').onclick = (e) => { e.preventDefault(); $$('#topics input').forEach((i) => (i.checked = i.dataset.ex === curEx || !i.dataset.ex)); upd(); };
   const pool = () => {
     const ids = new Set($$('#topics input:checked').map((i) => i.value));
-    return state.items.filter((i) => ids.has(i.topicId) && (!mode.types || mode.types.includes(i.type)));
+    return state.items.filter((i) => ids.has(i.topicId) && store.isStudyItem(i) && (!mode.types || mode.types.includes(i.type)));
   };
   const upd = () => { const n = pool().length; $('#avail').textContent = `${n} matching item${n === 1 ? '' : 's'}`; $('#start').disabled = !n; };
   $('#topics').addEventListener('change', upd);
@@ -353,7 +384,13 @@ function courseView(id) {
     const n = await promptBox('New topic', '', { ok: 'Create', placeholder: 'e.g. Groups and subgroups' });
     if (n) { const t = store.addTopic(c.id, n, b.dataset.addtopic); location.hash = `#/topic/${t.id}`; }
   }));
-  $('#delC').onclick = async () => { if (await confirmBox(`Delete "${c.name}" and all its items? This cannot be undone.`)) { store.deleteCourse(c.id); location.hash = '#/library'; } };
+  $('#delC').onclick = async () => {
+    if (!(await confirmBox(`Delete "${c.name}" and all its items? This cannot be undone.`))) return;
+    const refs = state.topics.filter((t) => t.courseId === c.id).flatMap((t) => t.references || []);
+    try { await deleteReferenceFiles(refs); }
+    catch (err) { toast(err.message); return; }
+    store.deleteCourse(c.id); location.hash = '#/library';
+  };
 }
 
 // ---------- TOPIC ----------
@@ -368,7 +405,7 @@ function topicView(id, q) {
     <div class="row between wrap gap">
       <h1 class="editable" id="tname" title="Rename">${esc(t.name)}</h1>
       <div class="row gap wrap">
-        <button class="btn primary" id="prac" ${items.length ? '' : 'disabled'}>Practice</button>
+      <button class="btn primary" id="prac" ${items.some(store.isStudyItem) ? '' : 'disabled'}>Practice</button>
         <a class="btn soft" href="#/add?course=${c.id}&topic=${t.id}">Add items</a>
         <a class="btn ghost" href="#/topic/${t.id}?edit=1">Edit as text</a>
       </div>
@@ -378,20 +415,68 @@ function topicView(id, q) {
       <select class="input sm" id="tex">${c.exams.map((e) => `<option value="${e.id}" ${e.id === t.examId ? 'selected' : ''}>${esc(e.name)}</option>`).join('')}<option value="" ${!t.examId ? 'selected' : ''}>Unassigned</option></select>
       <span class="weight">${Math.round(topicWeight(t) * 100)}% frequency now</span>
     </div>
+    <section class="card reference-card">
+      <div class="row between wrap gap">
+        <div><h3>Formula & solution photos</h3><p class="muted small">Keep handwritten work or formula sheets with this topic. Photos sync to your account and stay out of practice.</p></div>
+        <label class="btn ghost sm">Add photos<input id="refFiles" type="file" accept="image/*" multiple hidden></label>
+      </div>
+      <div class="reference-gallery">${(t.references || []).map((ref, i) => {
+        const url = referenceUrl(ref.path);
+        return `<figure class="reference-image"><a href="${url}" target="_blank" rel="noopener"><img src="${url}" alt="${esc(ref.name || 'Reference photo')}" loading="lazy"></a><figcaption><span title="${esc(ref.name || '')}">${esc(ref.name || 'Reference photo')}</span><button class="icon-btn" type="button" data-ref-delete="${i}" aria-label="Delete ${esc(ref.name || 'reference photo')}" title="Delete photo">×</button></figcaption></figure>`;
+      }).join('') || '<p class="muted small ref-empty">No photos yet.</p>'}</div>
+    </section>
     <div class="list items">
       ${items.map((it) => `
         <details class="card item-row">
           <summary><span class="type-chip t-${it.type}">${TYPES[it.type]}</span><span class="item-head">${miniLabel(it)}</span><span class="item-m">${srsOf(it).seen ? Math.round(mastery(it) * 100) + '%' : 'new'}</span></summary>
-          <div class="item-body">${renderFull(it)}<div class="row end gap"><button class="btn ghost sm" data-drill="${it.id}">Drill</button><button class="btn danger ghost sm" data-del="${it.id}">Delete</button></div></div>
+          <div class="item-body">${renderFull(it)}<div class="row end gap">${store.isStudyItem(it) ? `<button class="btn ghost sm" data-drill="${it.id}">Drill</button>` : '<span class="muted small">Saved for reference · not reviewed</span>'}<button class="btn danger ghost sm" data-del="${it.id}">Delete</button></div></div>
         </details>`).join('') || `<div class="card empty-state"><p>No items yet.</p><a class="btn primary" href="#/add?course=${c.id}&topic=${t.id}">Add items</a></div>`}
     </div>
     <div class="danger-zone"><button class="btn danger ghost" id="delT">Delete topic</button></div>`;
   $('#tname').onclick = async () => { const n = await promptBox('Rename topic', t.name); if (n) { t.name = n; commit(); render(); } };
   $('#tex').onchange = (e) => { t.examId = e.target.value || null; commit(); render(); };
   $('#prac').onclick = () => location.hash = `#/practice?mode=mix&course=${c.id}&topic=${t.id}`;
+  $('#refFiles').onchange = async (e) => {
+    const files = [...e.target.files];
+    if (!files.length) return;
+    const input = e.target;
+    input.disabled = true;
+    let added = 0;
+    try {
+      for (const file of files) {
+        const image = await compressReference(file);
+        const res = await fetch('/api/assets', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: file.name, type: image.type, base64: image.base64 }),
+        });
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(result.error || `Upload failed (${res.status}).`);
+        t.references.push({ id: result.id, path: result.path, name: file.name, type: image.type, size: image.size });
+        added++; commit();
+      }
+      if (added) toast(`${added} photo${added === 1 ? '' : 's'} saved to this topic`);
+    } catch (err) { toast(err.message || 'Could not upload that photo.'); }
+    finally { input.disabled = false; input.value = ''; }
+    if (added) render();
+  };
+  $$('[data-ref-delete]').forEach((b) => (b.onclick = async () => {
+    const ref = t.references[+b.dataset.refDelete];
+    if (!ref || !(await confirmBox(`Delete “${ref.name || 'this photo'}” from this topic?`, { ok: 'Delete' }))) return;
+    try {
+      const res = await fetch(`/api/assets?path=${encodeURIComponent(ref.path)}`, { method: 'DELETE', credentials: 'same-origin' });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || `Delete failed (${res.status}).`);
+      t.references.splice(+b.dataset.refDelete, 1); commit(); render();
+    } catch (err) { toast(err.message || 'Could not delete that photo.'); }
+  }));
   $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this item?')) { state.items = state.items.filter((i) => i.id !== b.dataset.del); commit(); render(); } }));
   $$('[data-drill]').forEach((b) => (b.onclick = () => startSession([b.dataset.drill], { mode: 'practice' })));
-  $('#delT').onclick = async () => { if (await confirmBox(`Delete topic "${t.name}" and its ${items.length} items?`)) { store.deleteTopic(t.id); location.hash = `#/course/${c.id}`; } };
+  $('#delT').onclick = async () => {
+    if (!(await confirmBox(`Delete topic "${t.name}" and its ${items.length} items?`))) return;
+    try { await deleteReferenceFiles(t.references || []); }
+    catch (err) { toast(err.message); return; }
+    store.deleteTopic(t.id); location.hash = `#/course/${c.id}`;
+  };
 }
 
 function topicEdit(t, c, items) {
@@ -439,7 +524,7 @@ function addView(q) {
       <div><label>Topic</label><select class="input" id="topic">${topics.map((t) => `<option value="${t.id}" ${t.id === topicId ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}<option value="__new">+ New topic…</option></select></div>
     </div>
     <div class="row gap wrap toolbar">
-      <div class="seg" id="ins">${['def', 'thm', 'tf', 'solve', 'proof', 'neg', 'sort'].map((k) => `<button class="seg-btn" data-k="${k}" title="Insert ${TYPES[k]} template">+ ${TYPES[k]}</button>`).join('')}</div>
+      <div class="seg" id="ins">${['def', 'thm', 'tf', 'proof', 'neg', 'sort'].map((k) => `<button class="seg-btn" data-k="${k}" title="Insert ${TYPES[k]} template">+ ${TYPES[k]}</button>`).join('')}</div>
       <button class="btn ghost sm" id="help">Format guide</button>
       <button class="btn ghost sm" id="ai">Copy AI prompt</button>
     </div>
@@ -478,7 +563,7 @@ Tip: use the + buttons above, or “Copy AI prompt” to convert your notes."></
     if (n) { const t = store.addTopic(co.id, n); location.hash = `#/add?course=${co.id}&topic=${t.id}`; } else e.target.value = topicId;
   };
   const TPL = {
-    def: 'def: \n:: ', thm: 'thm: \nif: \nif: \nthen: ', tf: 'tf: \nans: true\nwhy: ', solve: 'solve: \nans: \nhint: \nstep: ',
+    def: 'def: \n:: ', thm: 'thm: \nif: \nif: \nthen: \nrephrase: \nfollows: \nnot: ', tf: 'tf: \nans: true\nwhy: ',
     proof: 'proof: \nstep: \nstep: \nstep: \ntrap: ', neg: 'neg: \nans: ', sort: 'sort: \nlabels: Yes | No\nyes: \nno: ',
   };
   $$('#ins .seg-btn').forEach((b) => (b.onclick = () => {
@@ -564,18 +649,19 @@ function statsView() {
   const tot7 = last7.reduce((a, b) => a + b.n, 0), ok7 = last7.reduce((a, b) => a + b.ok, 0);
   const max7 = Math.max(1, ...last7.map((x) => x.n));
   const weak = weakest(10);
-  const seen = state.items.filter((i) => srsOf(i).seen).length;
+  const studyItems = state.items.filter(store.isStudyItem);
+  const seen = studyItems.filter((i) => srsOf(i).seen).length;
   view.innerHTML = `
     <h1>Stats</h1>
     <div class="grid stat-grid">
       <div class="card stat"><b>${store.streak()}</b><span>day streak</span></div>
-      <div class="card stat"><b>${state.items.length}</b><span>items (${seen} seen)</span></div>
+      <div class="card stat"><b>${studyItems.length}</b><span>review items (${seen} seen)</span></div>
       <div class="card stat"><b>${tot7}</b><span>reviews this week</span></div>
       <div class="card stat"><b>${tot7 ? Math.round((ok7 / tot7) * 100) : 0}%</b><span>accuracy this week</span></div>
     </div>
     <div class="card"><h3>Last 7 days</h3><div class="bars7">${last7.map((x, i) => { const d = new Date(); d.setDate(d.getDate() - (6 - i)); return `<div class="b7"><div class="b7-bar" style="height:${(x.n / max7) * 100}%"><div class="b7-ok" style="height:${x.n ? (x.ok / x.n) * 100 : 0}%"></div></div><span>${d.toLocaleDateString(undefined, { weekday: 'narrow' })}</span></div>`; }).join('')}</div></div>
     <div class="card"><h3>Activity</h3><div class="heatmap">${cells.join('')}</div></div>
-    ${state.courses.map((c) => `<div class="card"><h3>${esc(c.name)}</h3>${store.topicsOf(c.id).map((t) => { const its = store.itemsOf(t.id); return `<div class="topic-stat"><span>${esc(t.name)}</span>${bar(avgMastery(its))}<span class="muted small">${Math.round(avgMastery(its) * 100)}%</span></div>`; }).join('') || '<p class="muted small">No topics</p>'}</div>`).join('')}
+    ${state.courses.map((c) => `<div class="card"><h3>${esc(c.name)}</h3>${store.topicsOf(c.id).map((t) => { const its = store.itemsOf(t.id).filter(store.isStudyItem); return `<div class="topic-stat"><span>${esc(t.name)}</span>${bar(avgMastery(its))}<span class="muted small">${Math.round(avgMastery(its) * 100)}%</span></div>`; }).join('') || '<p class="muted small">No topics</p>'}</div>`).join('')}
     <div class="card"><div class="row between wrap"><h3>Weakest items</h3>${weak.length ? '<button class="btn primary sm" id="drillWeak">Drill these</button>' : ''}</div>
       ${weak.map((it) => `<div class="missed-item">${miniLabel(it)}<span class="muted small ml-auto">${srsOf(it).lapses} misses</span></div>`).join('') || '<p class="muted small">Review some items first.</p>'}
     </div>`;
@@ -677,6 +763,7 @@ function settingsView() {
     <div class="card form">
       <h3>Your data</h3>
       <p class="muted small">${au.configured ? 'Everything auto-saves to your browser and syncs to your cloud account. You can also download a local backup file anytime.' : 'Everything is saved automatically in this browser — it stays when you close the site.'}</p>
+      ${au.configured ? '<p class="muted small">Reference photo files stay in private cloud storage and are not embedded in JSON backups.</p>' : ''}
       <div class="row gap wrap"><button class="btn soft" id="exp">Download backup</button><label class="btn ghost">Restore backup<input type="file" id="imp" accept=".json,application/json" hidden></label></div>
       <p class="muted small">${state.meta.lastBackup ? 'Last backup: ' + new Date(state.meta.lastBackup).toLocaleDateString() : 'No backup downloaded yet.'}</p>
     </div>

@@ -334,30 +334,60 @@ function theorem(ctx) {
   const otherConcl = distinct(others.map((o) => o.data.concl), 3, [d.concl]);
   const otherHyps = distinct([...shuffle(d.traps || []), ...others.flatMap((o) => o.data.hyps)], 4, d.hyps);
   const otherNames = distinct(others.map((o) => o.data.name).filter(Boolean), 3, [d.name]);
+  const rephrases = d.rephrases || [], follows = d.follows || [], notFollow = d.not || [];
+  const otherRephrases = distinct(others.flatMap((o) => o.data.rephrases || []), 3, rephrases);
   const variants = [];
   if (otherConcl.length >= 1) variants.push('concl');
   if (d.hyps.length >= 1 && otherHyps.length >= 1) variants.push('need');
   if (d.hyps.length >= 2 && otherHyps.length >= 1) variants.push('missing');
   if (d.name && otherNames.length >= 1) variants.push('name');
+  if (d.hyps.length >= 1) variants.push('direction', 'contrapositive');
+  if (rephrases.length) variants.push('rephrase');
+  if (follows.length && notFollow.length) variants.push('implication');
   if (!variants.length) return recallThm(ctx);
   const v = variants[Math.floor(Math.random() * variants.length)];
   const correctFb = { html: `<div class="fb-thm">${thmBlock(d)}</div>` };
 
   if (v === 'concl') {
-    stage.innerHTML = `${tag('Theorem Quest · What follows?')}<div class="card big">${thmBlock(d, { hideConcl: true })}</div>`;
+    stage.innerHTML = `${tag('Theorem Fluency · What follows?')}<div class="card big">${thmBlock(d, { hideConcl: true })}</div>`;
     const opts = shuffle([d.concl, ...otherConcl]);
     options(stage, opts, (i, b, wrap) => judge(opts[i] === d.concl, b, wrap, opts.indexOf(d.concl)));
   } else if (v === 'name') {
-    stage.innerHTML = `${tag('Theorem Quest · Name this result')}<div class="card big">${thmBlock({ ...d, name: '' })}</div>`;
+    stage.innerHTML = `${tag('Theorem Fluency · Name this result')}<div class="card big">${thmBlock({ ...d, name: '' })}</div>`;
     const opts = shuffle([d.name, ...otherNames]);
     options(stage, opts, (i, b, wrap) => judge(opts[i] === d.name, b, wrap, opts.indexOf(d.name)));
   } else if (v === 'missing') {
     const hide = Math.floor(Math.random() * d.hyps.length);
-    stage.innerHTML = `${tag('Theorem Quest · Missing hypothesis')}<div class="card big">${thmBlock(d, { hideHyp: hide })}</div>`;
+    stage.innerHTML = `${tag('Theorem Fluency · Missing hypothesis')}<div class="card big">${thmBlock(d, { hideHyp: hide })}</div>`;
     const opts = shuffle([d.hyps[hide], ...otherHyps.slice(0, 3)]);
     options(stage, opts, (i, b, wrap) => judge(opts[i] === d.hyps[hide], b, wrap, opts.indexOf(d.hyps[hide])));
-  } else {
-    stage.innerHTML = `${tag('Theorem Quest · Select ALL needed hypotheses')}<div class="card big">${thmBlock(d, { hideHyps: true })}</div>`;
+  } else if (v === 'direction') {
+    const assumptions = d.hyps.join('; ');
+    const forward = `If ${assumptions}, then ${d.concl}.`;
+    const reverse = `If ${d.concl}, then ${assumptions}.`;
+    stage.innerHTML = `${tag('Theorem Fluency · Which direction is guaranteed?')}<div class="card big">${thmBlock(d)}</div>`;
+    const opts = shuffle([forward, reverse]);
+    options(stage, opts, (i, b, wrap) => judge(opts[i] === forward, b, wrap, opts.indexOf(forward)));
+  } else if (v === 'contrapositive') {
+    const correct = 'If the conclusion fails, at least one of the hypotheses must fail.';
+    stage.innerHTML = `${tag('Theorem Fluency · Contrapositive')}<div class="card big">${thmBlock(d)}<p class="muted small">Suppose the conclusion is false. What must be true?</p></div>`;
+    const opts = shuffle([correct, 'All the hypotheses must be false.', 'The conclusion can fail even when every hypothesis holds.']);
+    options(stage, opts, (i, b, wrap) => judge(opts[i] === correct, b, wrap, opts.indexOf(correct)));
+  } else if (v === 'rephrase') {
+    const correct = rephrases[Math.floor(Math.random() * rephrases.length)];
+    const reverse = `If ${d.concl}, then ${d.hyps.join('; ')}.`;
+    const distractors = distinct([...otherRephrases, reverse, ...notFollow], 3, [correct]);
+    const opts = shuffle([correct, ...distractors]);
+    stage.innerHTML = `${tag('Theorem Fluency · Equivalent wording')}<div class="card big">${thmBlock(d)}<p class="muted small">Which wording expresses the same result?</p></div>`;
+    options(stage, opts, (i, b, wrap) => judge(opts[i] === correct, b, wrap, opts.indexOf(correct)));
+  } else if (v === 'implication') {
+    const correct = follows[Math.floor(Math.random() * follows.length)];
+    const distractors = distinct(notFollow, 3, [correct]);
+    const opts = shuffle([correct, ...distractors]);
+    stage.innerHTML = `${tag('Theorem Fluency · What else follows?')}<div class="card big">${thmBlock(d)}<p class="muted small">Which additional statement is guaranteed by this theorem?</p></div>`;
+    options(stage, opts, (i, b, wrap) => judge(opts[i] === correct, b, wrap, opts.indexOf(correct)));
+  } else if (v === 'need') {
+    stage.innerHTML = `${tag('Theorem Fluency · Select a sufficient hypothesis set')}<div class="card big">${thmBlock(d, { hideHyps: true })}</div>`;
     const opts = shuffle([...d.hyps, ...otherHyps.slice(0, Math.max(2, 6 - d.hyps.length))]);
     const wrap = h('<div class="chips"></div>');
     const sel = new Set();
@@ -383,7 +413,7 @@ function theorem(ctx) {
       });
       check.remove();
       if (ok) { rightFx(stage, S.combo + 1); ctx.finish(2, true, correctFb); }
-      else { wrongFx(stage); ctx.finish(0, false, { title: 'Not exactly — check the highlighted ones', html: correctFb.html }); }
+      else { wrongFx(stage); ctx.finish(0, false, { title: 'Not exactly — the theorem’s hypotheses form a sufficient set', html: correctFb.html }); }
     };
     check.onclick = doCheck;
     S.keys.Enter = doCheck;

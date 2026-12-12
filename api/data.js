@@ -2,7 +2,7 @@ const { env, sbGet, sbUpsert, getSession, json, readBody } = require('./_lib');
 
 function hint(err) {
   const m = String(err.message || '');
-  if (m.includes('404')) return 'Supabase table app_data not found — run the SQL setup first.';
+  if (m.includes('404')) return 'Cloud sync is not set up yet. Run supabase/schema.sql in your Supabase SQL Editor, then sync again.';
   if (m.includes('401') || m.includes('403')) return 'Supabase rejected the API key — check SUPABASE_SERVICE_ROLE_KEY.';
   return 'Could not reach cloud database.';
 }

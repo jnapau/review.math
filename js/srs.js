@@ -1,5 +1,5 @@
 // Spaced repetition + exam-phase weighting.
-import { state, course, topic, todayStr, daysBetween, isExamPast, itemsOfCourse } from './store.js';
+import { state, course, topic, todayStr, daysBetween, isExamPast, itemsOfCourse, isStudyItem } from './store.js';
 
 const DAY = 86400000;
 const MIN = 60000;
@@ -99,6 +99,7 @@ export function newIntroducedToday() {
 }
 
 export function dueItems(pool = state.items) {
+  pool = pool.filter(isStudyItem);
   const now = Date.now();
   const endOfDay = new Date(); endOfDay.setHours(23, 59, 59, 999);
   return pool
@@ -114,7 +115,7 @@ export function dueItems(pool = state.items) {
 }
 
 export function newItems(pool = state.items) {
-  return pool
+  return pool.filter(isStudyItem)
     .filter((it) => !srsOf(it).seen)
     .map((it) => ({ it, w: itemWeight(it) }))
     .sort((a, b) => b.w - a.w || (a.it.createdAt || 0) - (b.it.createdAt || 0))
@@ -137,7 +138,7 @@ function weightedPick(arr, weightFn, n) {
 
 // Build today's routine. Always fills to `goal` with reinforcement so questions keep coming.
 export function buildRoutine({ courseId = null, size = state.settings.goal } = {}) {
-  const pool = courseId ? itemsOfCourse(courseId) : state.items;
+  const pool = (courseId ? itemsOfCourse(courseId) : state.items).filter(isStudyItem);
   const due = dueItems(pool);
   const newLeft = Math.max(0, state.settings.newPerDay - newIntroducedToday());
   const fresh = newItems(pool).filter((it) => itemWeight(it) >= 0.5).slice(0, newLeft);
@@ -159,7 +160,7 @@ export function counts(courseId = null) {
   return {
     due: dueItems(pool).length,
     fresh: Math.min(newLeft, newItems(pool).filter((it) => itemWeight(it) >= 0.5).length),
-    total: pool.length,
+    total: pool.filter(isStudyItem).length,
   };
 }
 
@@ -182,7 +183,7 @@ export function pickForPractice(pool, n) {
 }
 
 export function weakest(n = 10, pool = state.items) {
-  return pool.filter((it) => srsOf(it).seen)
+  return pool.filter((it) => isStudyItem(it) && srsOf(it).seen)
     .sort((a, b) => (mastery(a) - srsOf(a).lapses * 0.05) - (mastery(b) - srsOf(b).lapses * 0.05))
     .slice(0, n);
 }

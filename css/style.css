@@ -288,6 +288,17 @@ input[type="range"] { accent-color: var(--pink); width: 160px; }
 .toolbar { margin: 1rem 0 .6rem; }
 .topic-meta { margin: .4rem 0 1rem; }
 .topic-meta label { margin: 0; }
+.reference-card { margin: 1rem 0; }
+.reference-card h3 { margin: 0 0 .2rem; }
+.reference-card p { margin: 0; }
+.reference-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: .75rem; margin-top: 1rem; }
+.reference-image { min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.reference-image > a { display: block; }
+.reference-image img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: var(--surface-2); }
+.reference-image figcaption { display: flex; align-items: center; justify-content: space-between; gap: .35rem; padding: .3rem .5rem .3rem .7rem; font-size: .78rem; color: var(--muted); }
+.reference-image figcaption span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reference-image .icon-btn { flex: 0 0 auto; width: 2rem; height: 2rem; color: var(--muted); }
+.ref-empty { grid-column: 1 / -1; margin: 0; }
 .sym-bar { display: flex; gap: .3rem; flex-wrap: wrap; margin: 0 0 .6rem; }
 .sym-btn { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: .22rem .55rem; font-family: var(--mono); font-size: .82rem; cursor: pointer; transition: border-color .12s, background .12s; }
 .sym-btn:hover { border-color: var(--green); background: var(--green-soft); color: var(--green-ink); }
