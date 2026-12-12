@@ -5,7 +5,7 @@ import { buildRoutine, counts, topicWeight, mastery, srsOf, weakest, pickForPrac
 import { parse, serialize, itemKey, TYPES, FORMAT_HELP, AI_PROMPT } from './parser.js';
 import { fmt, esc } from './mathx.js';
 import { startSession, renderSession, hasSession, endSessionNow, renderFull, miniLabel } from './games.js';
-import { sfx, burst } from './fx.js';
+import { sfx, burst, shake } from './fx.js';
 import { h, $, $$, toast, confirmBox, promptBox, download, modal, openCalendar, formatDate } from './ui.js';
 
 const view = document.getElementById('view');
@@ -33,6 +33,20 @@ function route() {
 
 let lastRoute = '';
 function render() {
+  if (!store.auth.checked) {
+    document.body.classList.add('auth-locked');
+    view.className = 'view';
+    view.innerHTML = `<div class="auth-wrap"><div class="auth-brand">review<span>.math</span></div><p class="muted small">Loading…</p></div>`;
+    return;
+  }
+  if (store.auth.configured && !store.auth.authenticated) {
+    document.body.classList.add('auth-locked');
+    document.body.classList.remove('playing');
+    if (hasSession()) endSessionNow();
+    view.className = 'view';
+    return loginView();
+  }
+  document.body.classList.remove('auth-locked');
   const r = route();
   document.body.classList.toggle('playing', r.name === 'play');
   $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === (r.name === 'course' || r.name === 'topic' ? 'library' : r.name === 'practice' ? 'home' : r.name)));
@@ -569,12 +583,75 @@ function statsView() {
   if (dw) dw.onclick = () => startSession(weak.map((i) => i.id), { mode: 'practice', title: 'Weak spots' });
 }
 
+// ---------- LOGIN ----------
+function loginView() {
+  view.innerHTML = `
+    <div class="auth-wrap">
+      <div class="card auth-card">
+        <div class="auth-brand">review<span>.math</span></div>
+        <p class="muted small center">Sign in to sync your courses &amp; progress across devices.</p>
+        <form id="loginForm" class="auth-form">
+          <label for="lu">Username</label>
+          <input class="input" id="lu" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          <label for="lp">Password</label>
+          <div class="pass-wrap">
+            <input class="input" id="lp" name="password" type="password" autocomplete="current-password" required>
+            <button type="button" class="pass-toggle" id="lshow" aria-label="Show password">Show</button>
+          </div>
+          <p class="auth-err" id="lerr" role="alert"></p>
+          <button type="submit" class="btn primary wide" id="lbtn">Sign in</button>
+        </form>
+      </div>
+    </div>`;
+  const u = $('#lu'), p = $('#lp'), err = $('#lerr'), btn = $('#lbtn'), card = $('.auth-card');
+  $('#lshow').onclick = () => {
+    const show = p.type === 'password';
+    p.type = show ? 'text' : 'password';
+    $('#lshow').textContent = show ? 'Hide' : 'Show';
+    p.focus();
+  };
+  setTimeout(() => u.focus(), 40);
+  $('#loginForm').onsubmit = async (e) => {
+    e.preventDefault();
+    err.textContent = '';
+    btn.disabled = true; btn.textContent = 'Signing in…';
+    try {
+      await store.login(u.value.trim(), p.value);
+      store.load();
+      await store.pull();
+      applyTheme();
+      sfx.done();
+      render();
+    } catch (ex) {
+      err.textContent = String(ex.message || 'Sign in failed');
+      sfx.wrong(); shake(card, true);
+      btn.disabled = false; btn.textContent = 'Sign in';
+      p.select();
+    }
+  };
+}
+
 // ---------- SETTINGS ----------
 function settingsView() {
   const s = state.settings;
-  const sy = store.getSync();
+  const au = store.auth;
   view.innerHTML = `
     <h1>Settings</h1>
+    ${au.configured ? `
+    <div class="card form">
+      <div class="row between wrap gap">
+        <div>
+          <h3>Account &amp; cloud sync</h3>
+          <p class="muted small">Signed in as <b>${esc(au.user)}</b> · saves automatically across your laptop and phone.</p>
+        </div>
+        <button class="btn ghost sm" id="signout">Sign out</button>
+      </div>
+      <div class="row gap wrap">
+        <button class="btn soft sm" id="syncNow">Sync now</button>
+        <button class="btn ghost sm" id="pullB">Reload from cloud</button>
+      </div>
+      <p class="muted small" id="syncText">${esc(store.syncStatus.text || (store.syncStatus.lastSync ? 'Synced ' + new Date(store.syncStatus.lastSync).toLocaleTimeString() : 'Connected to Supabase'))}</p>
+    </div>` : ''}
     <div class="card form">
       <h3>Routine</h3>
       <div class="set-row"><div><b>Daily goal</b><p class="muted small">Items per routine</p></div><input class="input sm num" type="number" min="5" max="300" data-set="goal" value="${s.goal}"></div>
@@ -599,20 +676,9 @@ function settingsView() {
     </div>
     <div class="card form">
       <h3>Your data</h3>
-      <p class="muted small">Everything is saved automatically in this browser — it stays when you close the site. Your laptop and phone each keep their own copy; turn on cloud sync below to share one copy between them.</p>
+      <p class="muted small">${au.configured ? 'Everything auto-saves to your browser and syncs to your cloud account. You can also download a local backup file anytime.' : 'Everything is saved automatically in this browser — it stays when you close the site.'}</p>
       <div class="row gap wrap"><button class="btn soft" id="exp">Download backup</button><label class="btn ghost">Restore backup<input type="file" id="imp" accept=".json,application/json" hidden></label></div>
       <p class="muted small">${state.meta.lastBackup ? 'Last backup: ' + new Date(state.meta.lastBackup).toLocaleDateString() : 'No backup downloaded yet.'}</p>
-    </div>
-    <div class="card form">
-      <h3>Cloud sync (laptop ⇄ phone)</h3>
-      <p class="muted small">Stores your data in a <b>secret GitHub Gist</b> on your account. Create a token at <a href="https://github.com/settings/tokens/new?scopes=gist&description=review.math" target="_blank" rel="noopener">github.com/settings/tokens</a> with only the <code>gist</code> scope, paste it here on both devices.</p>
-      <input class="input" id="tok" type="password" placeholder="ghp_…" value="${esc(sy.token || '')}" autocomplete="off">
-      <div class="row gap wrap">
-        <button class="btn primary" id="conn">${sy.token ? 'Reconnect' : 'Connect'}</button>
-        ${sy.token ? '<button class="btn soft" id="pushB">Upload now</button><button class="btn soft" id="pullB">Download now</button><button class="btn ghost" id="disc">Disconnect</button>' : ''}
-      </div>
-      ${sy.token ? `<label class="check"><input type="checkbox" id="auto" ${sy.auto ? 'checked' : ''}><span>Auto-sync (load on open, upload after changes)</span></label>` : ''}
-      <p class="muted small" id="syncText">${esc(store.syncStatus.text || (sy.lastSync ? 'Last synced ' + new Date(sy.lastSync).toLocaleString() : ''))}</p>
     </div>
     <div class="danger-zone"><button class="btn danger ghost" id="reset">Erase all data</button></div>
     <p class="muted small center">review.math · made for one math major</p>`;
@@ -639,33 +705,26 @@ function settingsView() {
       if (await confirmBox('Replace all current data with this backup?', { ok: 'Restore' })) { store.replaceState(data); commit(); toast('Backup restored'); render(); }
     } catch { toast('That file is not a valid backup'); }
   };
-  $('#conn').onclick = async () => {
-    const token = $('#tok').value.trim();
-    if (!token) { toast('Paste a token first'); return; }
-    try {
-      $('#syncText').textContent = 'Connecting…';
-      const gistId = await store.findExistingGist(token);
-      store.setSync({ token, gistId, auto: true });
-      if (gistId) {
-        const remoteNewer = await store.pull({ force: false });
-        if (!remoteNewer) await store.push();
-        toast('Connected to your existing cloud copy');
-      } else { await store.push(); toast('Connected — cloud copy created'); }
-      render();
-    } catch (err) { $('#syncText').textContent = String(err.message || err); }
+  const sn = $('#syncNow'); if (sn) sn.onclick = () => store.push().then((ok) => ok && toast('Synced to cloud')).catch((err) => toast(err.message || 'Sync failed'));
+  const plb = $('#pullB'); if (plb) plb.onclick = async () => {
+    if (await confirmBox('Replace this device\'s data with the cloud copy?', { ok: 'Reload', danger: false })) {
+      await store.pull({ force: true }); applyTheme(); render(); toast('Loaded from cloud');
+    }
   };
-  const pb = $('#pushB'); if (pb) pb.onclick = () => store.push().then(() => toast('Uploaded')).catch(() => toast('Upload failed'));
-  const plb = $('#pullB'); if (plb) plb.onclick = async () => { if (await confirmBox('Replace this device\'s data with the cloud copy?', { ok: 'Download', danger: false })) { await store.pull({ force: true }); render(); } };
-  const dc = $('#disc'); if (dc) dc.onclick = () => { store.setSync({}); toast('Disconnected (cloud copy kept)'); render(); };
-  const au = $('#auto'); if (au) au.onchange = () => store.setSync({ ...store.getSync(), auto: au.checked });
+  const so = $('#signout'); if (so) so.onclick = async () => {
+    if (await confirmBox('Sign out on this device? Your data stays safe in the cloud.', { ok: 'Sign out', danger: false })) {
+      await store.logout(); location.hash = '#/'; toast('Signed out'); render();
+    }
+  };
   $('#reset').onclick = async () => {
-    if (!(await confirmBox('Erase ALL courses, items and progress on this device?', { ok: 'Erase everything' }))) return;
+    if (!(await confirmBox('Erase ALL courses, items and progress?', { ok: 'Erase everything' }))) return;
     if (!(await confirmBox('Really? Download a backup first if unsure.', { ok: 'Yes, erase' }))) return;
     store.replaceState({ settings: state.settings }); commit(); location.hash = '#/';
   };
 }
 
 store.onSync(() => { const el = document.getElementById('syncText'); if (el) el.textContent = store.syncStatus.text; });
+store.onAuth(() => render());
 
 function applyTheme() {
   const t = state.settings.theme;
@@ -678,6 +737,31 @@ store.load();
 applyTheme();
 render();
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
-const tryPull = () => { const sy = store.getSync(); if (sy.token && sy.auto && !hasSession() && route().name !== 'add') store.pull().then((changed) => { if (changed) render(); }).catch(() => {}); };
-tryPull();
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') tryPull(); });
+
+const tryPull = () => {
+  if (store.auth.configured && store.auth.authenticated && !hasSession() && route().name !== 'add') {
+    store.pull().then((changed) => { if (changed) { applyTheme(); render(); } }).catch(() => {});
+  }
+};
+
+(async () => {
+  await store.checkAuth();
+  if (!store.auth.configured || store.auth.authenticated) {
+    render();
+    if (store.auth.configured && store.auth.authenticated) {
+      const changed = await store.pull();
+      if (changed) { applyTheme(); render(); }
+    }
+  } else {
+    render();
+  }
+})();
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') store.flushPush();
+  else if (document.visibilityState === 'visible') tryPull();
+});
+window.addEventListener('pagehide', () => store.flushPush());
+window.addEventListener('online', () => {
+  if (store.auth.configured && store.auth.authenticated) store.push().then(() => tryPull()).catch(() => {});
+});

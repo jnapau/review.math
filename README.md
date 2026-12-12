@@ -21,8 +21,8 @@ A personal, frictionless math reviewer: a daily spaced-repetition routine with g
 - Max gap between reviews is capped (default 14 days) so nothing disappears.
 - **Exam phases:** each topic belongs to an exam. The current exam's topics come up at full frequency. Once an exam's date passes (or you tick *Done*), its topics fade by half every *N* days (default 10) down to a floor (12%). If the final is cumulative, old topics ramp back up during the last 14 days before it.
 
-## Saving
-Everything auto-saves to the browser (localStorage, with persistent-storage requested). Laptop and phone keep separate copies unless you turn on **Cloud sync** in Settings (a secret GitHub Gist, using a token with only the `gist` scope). You can also download/restore JSON backups.
+## Saving & Cloud Sync
+Everything auto-saves to the browser (localStorage). For cross-device sync (laptop ⇄ phone), set up a free **Supabase** project (`app_data` table with RLS enabled) and configure `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `AUTH_USER`, `AUTH_PASS`, and `AUTH_SECRET` in Vercel Environment Variables. You can also download/restore JSON backups anytime.
 
 ## Content format
 Paste in **Add**. Use `$...$` for math. A new item starts with its keyword; lines without a keyword continue the previous line. `% comment`, `## Topic` assigns following items to a topic.

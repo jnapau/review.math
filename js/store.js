@@ -1,7 +1,7 @@
-// Persistent state: localStorage (+ persistent storage request) and optional GitHub Gist sync.
+// Persistent state: localStorage (+ persistent storage request) and cloud sync via /api (Supabase).
 const KEY = 'reviewmath:v1';
-const SYNC_KEY = 'reviewmath:sync';
 const SNAP_KEY = 'reviewmath:snapshot';
+const USER_KEY = 'reviewmath:user';
 
 export const DEFAULT_SETTINGS = {
   goal: 30,          // items per daily routine
@@ -160,69 +160,185 @@ export function streak() {
   return s;
 }
 
-// ---------- GitHub Gist sync (optional, cross-device) ----------
-export function getSync() {
-  try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch { return {}; }
-}
-export function setSync(s) { localStorage.setItem(SYNC_KEY, JSON.stringify(s)); }
+// ---------- Cloud Auth & Sync (/api/auth + /api/data -> Supabase) ----------
+export const auth = { checked: false, configured: false, authenticated: false, user: '', offline: false };
+export const syncStatus = { text: '', busy: false, lastSync: 0, error: false };
 
-const GIST_FILE = 'review-math-data.json';
-let pushTimer = null;
-export const syncStatus = { text: '', busy: false };
 const syncListeners = new Set();
+const authListeners = new Set();
 export const onSync = (fn) => syncListeners.add(fn);
-function setStatus(text, busy = false) { syncStatus.text = text; syncStatus.busy = busy; syncListeners.forEach((f) => f()); }
+export const onAuth = (fn) => authListeners.add(fn);
 
-function headers(token) {
-  return { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' };
+function setStatus(text, { busy = false, error = false, synced = false } = {}) {
+  syncStatus.text = text;
+  syncStatus.busy = busy;
+  syncStatus.error = error;
+  if (synced) syncStatus.lastSync = Date.now();
+  syncListeners.forEach((f) => f());
+}
+function notifyAuth() { authListeners.forEach((f) => f()); }
+
+let pushTimer = null;
+let dirty = false;
+
+export async function checkAuth() {
+  if (location.protocol === 'file:') {
+    Object.assign(auth, { checked: true, configured: false, authenticated: false, user: '', offline: false });
+    return auth;
+  }
+  try {
+    const res = await fetch('/api/auth', { credentials: 'same-origin', cache: 'no-store' });
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('application/json')) {
+      Object.assign(auth, { checked: true, configured: false, authenticated: false, user: '', offline: false });
+      return auth;
+    }
+    const j = await res.json();
+    Object.assign(auth, { checked: true, configured: !!j.configured, authenticated: !!j.authenticated, user: j.user || '', offline: false });
+    if (auth.authenticated && auth.user) localStorage.setItem(USER_KEY, auth.user);
+    return auth;
+  } catch {
+    // Offline fallback: if user already signed in previously on this device, allow offline review.
+    const savedUser = localStorage.getItem(USER_KEY) || '';
+    Object.assign(auth, { checked: true, configured: !!savedUser, authenticated: !!savedUser, user: savedUser, offline: true });
+    if (savedUser) setStatus('Offline — saved locally, will sync when back online');
+    return auth;
+  }
+}
+
+export async function login(username, password) {
+  const res = await fetch('/api/auth', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(j.error || `Sign in failed (${res.status})`);
+  Object.assign(auth, { checked: true, configured: true, authenticated: true, user: j.user || username, offline: false });
+  localStorage.setItem(USER_KEY, auth.user);
+  return auth;
+}
+
+export async function logout() {
+  if (dirty) { try { await push(); } catch {} }
+  clearTimeout(pushTimer);
+  dirty = false;
+  try { await fetch('/api/auth', { method: 'DELETE', credentials: 'same-origin' }); } catch {}
+  localStorage.removeItem(KEY);
+  localStorage.removeItem(SNAP_KEY);
+  localStorage.removeItem(USER_KEY);
+  localStorage.removeItem('reviewmath:draft');
+  state = fresh();
+  Object.assign(auth, { authenticated: false, user: '', offline: false });
+  setStatus('');
+  notifyAuth();
 }
 
 function schedulePush() {
-  const s = getSync();
-  if (!s.token || !s.auto) return;
+  if (!auth.configured || !auth.authenticated) return;
+  dirty = true;
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => push().catch(() => {}), 4000);
+  pushTimer = setTimeout(() => push().catch(() => {}), 1500);
+}
+
+export function flushPush() {
+  if (!dirty || !auth.configured || !auth.authenticated) return;
+  clearTimeout(pushTimer);
+  const body = JSON.stringify(state);
+  const keepalive = body.length < 60000;
+  dirty = false;
+  fetch('/api/data', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    keepalive,
+  }).then((res) => {
+    if (res.ok) setStatus('Synced ' + new Date().toLocaleTimeString(), { synced: true });
+    else dirty = true;
+  }).catch(() => { dirty = true; });
 }
 
 export async function push() {
-  const s = getSync();
-  if (!s.token) throw new Error('No token');
-  setStatus('Saving to cloud…', true);
-  const body = JSON.stringify({ description: 'review.math data (private)', files: { [GIST_FILE]: { content: JSON.stringify(state) } } });
+  if (!auth.configured || !auth.authenticated) return false;
+  clearTimeout(pushTimer);
+  setStatus('Saving to cloud…', { busy: true });
   let res;
-  if (s.gistId) res = await fetch(`https://api.github.com/gists/${s.gistId}`, { method: 'PATCH', headers: headers(s.token), body });
-  else res = await fetch('https://api.github.com/gists', { method: 'POST', headers: headers(s.token), body: JSON.stringify({ ...JSON.parse(body), public: false }) });
-  if (!res.ok) { setStatus(`Cloud save failed (${res.status})`); throw new Error('push failed ' + res.status); }
-  const j = await res.json();
-  setSync({ ...getSync(), gistId: j.id, lastSync: Date.now() });
-  setStatus('Synced ' + new Date().toLocaleTimeString());
+  try {
+    res = await fetch('/api/data', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
+    });
+  } catch {
+    dirty = true;
+    setStatus('Offline — saved locally', { error: true });
+    return false;
+  }
+  if (res.status === 401) {
+    auth.authenticated = false;
+    setStatus('Session expired — please sign in again', { error: true });
+    notifyAuth();
+    return false;
+  }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    dirty = true;
+    setStatus(j.error || `Cloud save failed (${res.status})`, { error: true });
+    throw new Error(j.error || 'push failed');
+  }
+  dirty = false;
+  auth.offline = false;
+  setStatus('Synced ' + new Date().toLocaleTimeString(), { synced: true });
+  return true;
 }
 
 export async function pull({ force = false } = {}) {
-  const s = getSync();
-  if (!s.token || !s.gistId) return false;
-  setStatus('Checking cloud…', true);
-  const res = await fetch(`https://api.github.com/gists/${s.gistId}`, { headers: headers(s.token), cache: 'no-store' });
-  if (!res.ok) { setStatus(`Cloud load failed (${res.status})`); return false; }
-  const j = await res.json();
-  const f = j.files?.[GIST_FILE];
-  if (!f) { setStatus('No data in gist yet'); return false; }
-  let content = f.content;
-  if (f.truncated) content = await (await fetch(f.raw_url)).text();
-  const remote = JSON.parse(content);
-  if (force || (remote.updatedAt || 0) > (state.updatedAt || 0)) {
+  if (!auth.configured || !auth.authenticated) return false;
+  setStatus('Syncing…', { busy: true });
+  let res;
+  try {
+    res = await fetch('/api/data', { credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    setStatus('Offline — using local copy');
+    return false;
+  }
+  if (res.status === 401) {
+    auth.authenticated = false;
+    notifyAuth();
+    return false;
+  }
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    setStatus(j.error || `Cloud load failed (${res.status})`, { error: true });
+    return false;
+  }
+  auth.offline = false;
+  const remote = j.data;
+  const remoteAt = Number(j.updatedAt || remote?.updatedAt || 0);
+  const localAt = Number(state.updatedAt || 0);
+  const hasLocalData = state.courses.length > 0 || state.items.length > 0 || Object.keys(state.log || {}).length > 0;
+
+  if (!remote) {
+    if (hasLocalData) {
+      await push();
+      return false;
+    }
+    setStatus('Synced ' + new Date().toLocaleTimeString(), { synced: true });
+    return false;
+  }
+  if (force || remoteAt > localAt) {
+    dirty = false;
     replaceState(remote);
-    setStatus('Loaded latest from cloud');
+    setStatus('Synced ' + new Date().toLocaleTimeString(), { synced: true });
     return true;
   }
-  setStatus('Up to date');
+  if (localAt > remoteAt && hasLocalData) {
+    await push();
+    return false;
+  }
+  setStatus('Synced ' + new Date().toLocaleTimeString(), { synced: true });
   return false;
-}
-
-export async function findExistingGist(token) {
-  const res = await fetch('https://api.github.com/gists?per_page=100', { headers: headers(token) });
-  if (!res.ok) throw new Error('Token rejected (' + res.status + ')');
-  const list = await res.json();
-  const g = list.find((x) => x.files && x.files[GIST_FILE]);
-  return g ? g.id : null;
 }
