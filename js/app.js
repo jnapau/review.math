@@ -6,7 +6,7 @@ import { parse, serialize, itemKey, TYPES, FORMAT_HELP, AI_PROMPT } from './pars
 import { fmt, esc } from './mathx.js';
 import { startSession, renderSession, hasSession, endSessionNow, renderFull, miniLabel } from './games.js';
 import { sfx, burst } from './fx.js';
-import { h, $, $$, toast, confirmBox, promptBox, download, modal } from './ui.js';
+import { h, $, $$, toast, confirmBox, promptBox, download, modal, openCalendar, formatDate } from './ui.js';
 
 const view = document.getElementById('view');
 
@@ -288,7 +288,7 @@ function courseView(id) {
           const isCur = ph.ex && ph.ex.id === e.id;
           return `<div class="exam-row ${past ? 'past' : ''} ${isCur ? 'cur' : ''}" data-i="${i}">
             <input class="input ex-name" value="${esc(e.name)}">
-            <input class="input ex-date" type="date" value="${e.date || ''}">
+            <button type="button" class="input ex-date date-btn ${e.date ? '' : 'empty'}" aria-label="Pick exam date"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>${e.date ? esc(formatDate(e.date)) : 'Pick date'}</span></button>
             <label class="check inline"><input type="checkbox" class="ex-done" ${e.done ? 'checked' : ''}><span>Done</span></label>
             <label class="check inline"><input type="checkbox" class="ex-final" ${e.final ? 'checked' : ''}><span>Final</span></label>
             <button class="icon-btn ex-del" title="Remove exam"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -319,7 +319,13 @@ function courseView(id) {
   $$('.exam-row').forEach((row) => {
     const e = c.exams[+row.dataset.i];
     row.querySelector('.ex-name').onchange = (ev) => { e.name = ev.target.value.trim() || e.name; commit(); render(); };
-    row.querySelector('.ex-date').onchange = (ev) => { e.date = ev.target.value; c.exams.sort((a, b) => (a.date && b.date ? a.date.localeCompare(b.date) : 0)); commit(); render(); };
+    const dateBtn = row.querySelector('.ex-date');
+    dateBtn.onclick = () => openCalendar(dateBtn, e.date || '', (val) => {
+      sfx.tap();
+      e.date = val;
+      c.exams.sort((a, b) => (a.date && b.date ? a.date.localeCompare(b.date) : 0));
+      commit(); render();
+    });
     row.querySelector('.ex-done').onchange = (ev) => { e.done = ev.target.checked; e.doneAt = ev.target.checked ? (e.date && e.date <= store.todayStr() ? e.date : store.todayStr()) : null; commit(); render(); if (e.done) toast(`${e.name} done — its topics will now fade gradually.`); };
     row.querySelector('.ex-final').onchange = (ev) => { e.final = ev.target.checked; commit(); render(); };
     row.querySelector('.ex-del').onclick = async () => {

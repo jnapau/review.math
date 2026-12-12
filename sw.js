@@ -1,5 +1,5 @@
 // Offline support: network-first for app files, cache-first for CDN libraries.
-const CACHE = 'review-math-v1';
+const CACHE = 'review-math-v2';
 const CORE = ['/', '/index.html', '/css/style.css', '/js/app.js', '/js/store.js', '/js/srs.js',
   '/js/parser.js', '/js/mathx.js', '/js/fx.js', '/js/games.js', '/js/ui.js', '/icon.svg', '/manifest.webmanifest'];
 
