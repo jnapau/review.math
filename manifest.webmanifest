@@ -1,0 +1,9 @@
+{
+  "name": "review.math",
+  "short_name": "review.math",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FBF8F6",
+  "theme_color": "#E2557F",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
